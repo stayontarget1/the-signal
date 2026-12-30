@@ -192,7 +192,7 @@
     letter-spacing: 0.3px;
   }
 
-  .feed-title.reddit-title { color: #cc3a00; }
+  .feed-title.lemmy-title { color: #cc3a00; }
   .feed-title.hot-title { color: #c00; }
 
   .feed-link {
@@ -294,7 +294,7 @@
   html.dark .feed-column { border-right-color: #2a2a2a; border-bottom-color: #2a2a2a; }
   html.dark .feed-header { background: #1a1a1a; border-bottom-color: #2a2a2a; }
   html.dark .feed-title { color: #ddd; }
-  html.dark .feed-title.reddit-title { color: #ff6b35; }
+  html.dark .feed-title.lemmy-title { color: #ff6b35; }
   html.dark .feed-title.hot-title,
   html.dark .feed-link,
   html.dark .feed-error { color: #f55; }
@@ -475,15 +475,15 @@ const RSS_FEEDS = [
   { title: "Hacker News", rss: "https://hnrss.org/frontpage", site: "https://news.ycombinator.com", max: 10 },
   { title: "Ars Technica", rss: "https://feeds.arstechnica.com/arstechnica/index", site: "https://arstechnica.com", max: 10 },
   { title: "Reuters Tech", rss: "https://www.bing.com/news/search?q=site%3Areuters.com%2Ftechnology%2F&format=RSS", site: "https://www.reuters.com/technology/", max: 10 },
-  { title: "Bleeping Computer", rss: "https://www.bleepingcomputer.com/feed/", site: "https://www.bleepingcomputer.com", max: 10 },
+  { title: "Bleeping Computer", rss: "https://www.bing.com/news/search?q=site%3Ableepingcomputer.com%2Fnews%2F&format=RSS", site: "https://www.bleepingcomputer.com", max: 10 },
   { title: "SecurityWeek", rss: "https://feeds.feedburner.com/securityweek", site: "https://www.securityweek.com", max: 10 },
   { title: "Fast Company", rss: "https://www.fastcompany.com/latest/rss", site: "https://www.fastcompany.com", max: 10 }
 ];
 
-const REDDIT_FEEDS = [
-  { title: "r/Technology", subreddit: "technology", site: "https://www.reddit.com/r/technology", max: 10 },
-  { title: "r/Privacy", subreddit: "privacy", site: "https://www.reddit.com/r/privacy", max: 10 },
-  { title: "r/Singularity", subreddit: "singularity", site: "https://www.reddit.com/r/singularity", max: 10 }
+// Lemmy communities, written name@home-server.
+const LEMMY_FEEDS = [
+  { title: "Technology", community: "technology@lemmy.world", site: "https://lemmy.world/c/technology", max: 10 },
+  { title: "Privacy", community: "privacy@lemmy.ml", site: "https://lemmy.world/c/privacy@lemmy.ml", max: 10 }
 ];
 
 const EXCLUDED_DOMAINS = [
@@ -675,11 +675,6 @@ function escapeHTML(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// Reddit sometimes sends titles with &amp; / &lt; already encoded and sometimes raw.
-function decodeEntities(s) {
-  return String(s ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');
-}
-
 // Only http(s) links may become hrefs (no javascript: or data: URLs).
 function safeUrl(u) {
   try {
@@ -798,17 +793,6 @@ function timeAgo(dateStr) {
   } catch { return ''; }
 }
 
-function timeAgoUnix(ts) {
-  if (!ts) return '';
-  const diff = Math.floor(Date.now() / 1000) - ts;
-  if (diff < 0) return 'now';
-  if (diff < 60) return 'now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-  if (diff < 604800) return `${Math.floor(diff / 86400)}d`;
-  return `${Math.floor(diff / 604800)}w`;
-}
-
 // Fetch and parse an RSS/Atom feed via proxy fallbacks. Validating XML inside
 // the proxy loop ensures a proxy returning malformed XML or an HTML error page
 // falls through to the next proxy instead of failing the column.
@@ -884,23 +868,19 @@ function parseRSS(xml) {
   return items;
 }
 
-// Reddit's public .json API now blocks all datacenter IPs (every CORS proxy and
-// Worker gets a 403 "blocked by network security"), and creating an OAuth app
-// requires Reddit's manual approval. So we read recent posts from Arctic Shift —
-// a free Reddit archive that allows cross-origin browser requests. The result is
-// reshaped into Reddit's native listing format so the rest of the page is unchanged.
-// Note: score/num_comments are frozen at capture time and not reliable.
-async function fetchRedditJSON(sub, { limit = 10, signal } = {}) {
-  try {
-    const url = `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=${encodeURIComponent(sub)}&sort=desc&limit=${limit + 3}`;
-    const res = await fetchWithTimeout(url, 12000, signal);
-    if (!res.ok) return null;
-    const json = await res.json();
-    const posts = Array.isArray(json && json.data) ? json.data : [];
-    if (!posts.length) return null;
-    return { data: { children: posts.map(p => ({ kind: 't3', data: p })) } };
-  } catch {}
-  return null;
+// Reddit closed its RSS feeds in November 2026 and the Arctic Shift archive went
+// down in December, so these columns read Lemmy instead. Its API allows
+// cross-origin browser requests, so no proxy is needed. A few extra posts are
+// requested to cover the pinned ones that get filtered out.
+async function fetchLemmyPosts(community, limit, signal) {
+  const url = `https://lemmy.world/api/v3/post/list?community_name=${encodeURIComponent(community)}&sort=New&limit=${limit + 5}`;
+  const res = await fetchWithTimeout(url, 12000, signal);
+  if (!res.ok) throw new Error(`Lemmy returned ${res.status}`);
+  const json = await res.json();
+  return (Array.isArray(json?.posts) ? json.posts : [])
+    .map(p => p.post)
+    .filter(p => p?.name && !p.featured_community && !p.featured_local && !p.nsfw && !p.removed && !p.deleted)
+    .slice(0, limit);
 }
 
 // ═══════════════════════════════════════════
@@ -974,10 +954,10 @@ function renderGrid() {
 
   const divider = document.createElement('div');
   divider.className = 'section-divider';
-  divider.textContent = '📡 Reddit — Recent Posts';
+  divider.textContent = '📡 Lemmy — Recent Posts';
   grid.appendChild(divider);
 
-  REDDIT_FEEDS.forEach((feed, i) => addColumn(grid, `reddit-${i}`, feed.title, 'reddit-title', siteLink(feed)));
+  LEMMY_FEEDS.forEach((feed, i) => addColumn(grid, `lemmy-${i}`, feed.title, 'lemmy-title', siteLink(feed)));
 }
 
 // Put freshly loaded articles into a column, replacing whatever was there.
@@ -1031,7 +1011,7 @@ function retryColumn(colId) {
   const [kind, idx] = colId.split('-');
   if (colId === 'whats-hot') return loadWhatsHot(refreshGen, signal);
   if (kind === 'feed') return loadRSSFeed(RSS_FEEDS[+idx], +idx, refreshGen, signal);
-  if (kind === 'reddit') return loadRedditFeed(REDDIT_FEEDS[+idx], +idx, refreshGen, signal);
+  if (kind === 'lemmy') return loadLemmyFeed(LEMMY_FEEDS[+idx], +idx, refreshGen, signal);
 }
 
 // ═══════════════════════════════════════════
@@ -1075,28 +1055,15 @@ async function loadRSSFeed(feed, index, gen, signal) {
 }
 
 // ═══════════════════════════════════════════
-// LOAD REDDIT FEEDS
+// LOAD LEMMY FEEDS
 // ═══════════════════════════════════════════
-// Link a Reddit post to its external URL, or to the thread itself.
-function redditLink(d) {
-  if (d.url && !d.url.includes('reddit.com')) return d.url;
-  return d.permalink ? `https://www.reddit.com${d.permalink}` : d.url;
-}
-
-function isUsablePost(c) {
-  return c.kind === 't3' && !c.data.stickied && typeof c.data.created_utc === 'number' && c.data.title;
-}
-
-// Score and comment counts are not shown: Arctic Shift freezes them at the
-// moment it archives a post, so they are almost always ▲1 / 0.
-async function loadRedditFeed(feed, index, gen, signal) {
-  const colId = `reddit-${index}`;
+async function loadLemmyFeed(feed, index, gen, signal) {
+  const colId = `lemmy-${index}`;
   try {
-    const data = await fetchRedditJSON(feed.subreddit, { limit: feed.max, signal });
+    const posts = await fetchLemmyPosts(feed.community, feed.max, signal);
     if (gen !== refreshGen) return false; // a newer refresh has taken over
-    const posts = (data?.data?.children || []).filter(isUsablePost).slice(0, feed.max);
     if (posts.length === 0) {
-      setColumnError(colId, data ? 'No posts found' : 'Failed to load');
+      setColumnError(colId, 'No posts found');
       return false;
     }
     const ul = document.createElement('ul');
@@ -1104,16 +1071,15 @@ async function loadRedditFeed(feed, index, gen, signal) {
     ul.setAttribute('role', 'list');
     let newestTs = 0;
     posts.forEach(post => {
-      const d = post.data;
-      const tsMs = d.created_utc * 1000;
-      if (tsMs > newestTs) newestTs = tsMs;
-      const fullTitle = decodeEntities(d.title);
+      const ts = parseDate(post.published);
+      if (ts > newestTs) newestTs = ts;
       ul.appendChild(createFeedItem({
-        href: redditLink(d),
-        fullTitle,
-        shownTitle: truncate(fullTitle, 90, 87),
-        timestamp: tsMs,
-        age: timeAgoUnix(d.created_utc)
+        // Text-only posts have no outside link, so open the thread itself.
+        href: post.url || `https://lemmy.world/post/${post.id}`,
+        fullTitle: post.name,
+        shownTitle: truncate(post.name, 90, 87),
+        timestamp: ts,
+        age: timeAgo(post.published)
       }));
     });
     setColumnItems(colId, ul);
@@ -1163,28 +1129,7 @@ async function loadWhatsHot(gen, signal) {
     } catch { return []; }
   })();
 
-  // Source 3: Reddit top/day from extra subs
-  const extraSubs = ['privacyguides', 'cybersecurity', 'netsec', 'darknet', 'OSINT'];
-  const redditPromises = extraSubs.map(async (sub) => {
-    try {
-      const data = await fetchRedditJSON(sub, { limit: 8, signal });
-      if (!data?.data?.children) return [];
-      return data.data.children
-        .filter(isUsablePost)
-        .map(c => {
-          const d = c.data;
-          return {
-            title: decodeEntities(d.title),
-            link: redditLink(d),
-            pubDate: new Date(d.created_utc * 1000).toISOString(),
-            source: 'reddit',
-            sourceLabel: `r/${sub}`
-          };
-        });
-    } catch { return []; }
-  });
-
-  const results = await Promise.allSettled([...googlePromises, hnPromise, ...redditPromises]);
+  const results = await Promise.allSettled([...googlePromises, hnPromise]);
   if (gen !== refreshGen) return false; // a newer refresh has replaced this column
 
   results.forEach(r => {
@@ -1288,7 +1233,7 @@ function toggleCompact() {
 // ═══════════════════════════════════════════
 // PAYWALL BYPASS — route known paywalled outlets through removepaywall.com
 // ═══════════════════════════════════════════
-// Genuinely paywalled / hard-metered outlets. Free sources (Reddit, HN, EFF,
+// Genuinely paywalled / hard-metered outlets. Free sources (Lemmy, HN, EFF,
 // 404 Media, The Verge, Ars, TechCrunch, etc.) are intentionally left direct.
 const PAYWALL_DOMAINS = [
   'fastcompany.com','wired.com','wired.co.uk','nytimes.com','wsj.com','washingtonpost.com',
@@ -1352,7 +1297,7 @@ async function refreshAll() {
   const results = await Promise.allSettled([
     loadWhatsHot(gen, signal),
     ...RSS_FEEDS.map((feed, i) => loadRSSFeed(feed, i, gen, signal)),
-    ...REDDIT_FEEDS.map((feed, i) => loadRedditFeed(feed, i, gen, signal))
+    ...LEMMY_FEEDS.map((feed, i) => loadLemmyFeed(feed, i, gen, signal))
   ]);
   if (gen !== refreshGen) return;
   const loaded = results.filter(r => r.status === 'fulfilled' && r.value === true).length;
