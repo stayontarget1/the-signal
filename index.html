@@ -493,42 +493,45 @@ const EXCLUDED_DOMAINS = [
   'reddit.com'
 ];
 
-const HOT_QUERIES = [
-  'surveillance privacy AI',
-  'facial recognition technology',
-  'biometric surveillance',
-  'mass surveillance',
-  'digital privacy rights',
-  'Ring doorbell surveillance OR privacy',
-  '"Flock Safety" OR "Flock cameras"',
-  'Palantir surveillance OR AI OR contract',
-  'Anduril defense AI OR military',
-  'Axon body camera OR AI OR police',
-  '"automated license plate reader" OR ALPR',
-  '"cell site simulator" OR stingray OR "IMSI catcher"',
-  '"predictive policing" AI',
-  '"body worn camera" police',
-  '"gunshot detection" OR ShotSpotter',
-  'Cellebrite OR GrayKey forensic extraction',
-  'police drone surveillance',
-  '"social media monitoring" police OR government',
-  '"real-time location tracking" OR RTLS',
-  '"data broker" surveillance OR privacy',
-  'spyware Pegasus OR Predator OR Paragon',
-  '"electronic monitoring" surveillance',
-  'Neighbors app OR Citizen app surveillance',
-  'police "smart home" OR IoT data',
-  'deepfake detection OR threat',
-  'AI regulation surveillance',
-  'CCTV artificial intelligence',
-  'AI generated disinformation',
-  '"surveillance camera" network city',
-  '"community surveillance" app',
-  'police database access records',
-  'warrant canary OR transparency report',
-  'encryption backdoor government',
-  'Section 702 surveillance',
-  'FISA court surveillance'
+// Topics for What's Hot, searched on Bing News. Bing pads thin results with
+// unrelated stories, so an item only counts if its headline or summary matches
+// the topic's own words.
+const HOT_TOPICS = [
+  { q: 'surveillance privacy AI', match: /surveill|privacy/i },
+  { q: 'facial recognition technology', match: /fac(e|ial)[- ]recognition/i },
+  { q: 'biometric surveillance', match: /biometric/i },
+  { q: 'mass surveillance', match: /surveill/i },
+  { q: 'digital privacy rights', match: /privacy|data protection/i },
+  { q: 'Ring doorbell (surveillance OR privacy)', match: /\bRing\b.*(doorbell|camera)|(doorbell|camera).*\bRing\b/ },
+  { q: '"Flock Safety" OR "Flock cameras"', match: /\bFlock\b/ },
+  { q: 'Palantir (surveillance OR AI OR contract)', match: /Palantir/i },
+  { q: 'Anduril defense (AI OR military)', match: /Anduril/i },
+  { q: 'Axon (body camera OR AI OR police)', match: /\bAxon\b/ },
+  { q: '"license plate reader" OR ALPR', match: /plate[- ]read|\bALPRs?\b/i },
+  { q: '"cell site simulator" OR stingray OR "IMSI catcher"', match: /cell[- ]site simulator|IMSI|stingray.*(phone|police|surveill)|(phone|police|surveill).*stingray/i },
+  { q: '"predictive policing" AI', match: /predictive polic/i },
+  { q: '"body worn camera" police', match: /body[- ](worn|cam)/i },
+  { q: 'ShotSpotter OR "gunshot detection"', match: /ShotSpotter|gunshot detection/i },
+  { q: 'Cellebrite OR GrayKey', match: /Cellebrite|GrayKey/i },
+  { q: 'police drone surveillance', match: /drone.*(police|surveill|sheriff)|(police|surveill|sheriff).*drone/i },
+  { q: '"social media monitoring" (police OR government)', match: /social media (monitor|surveill)|monitor\w* (of )?social media/i },
+  { q: '"location tracking" OR RTLS', match: /(location|phone)[- ]track|\bRTLS\b/i },
+  { q: '"data broker" (surveillance OR privacy)', match: /data[- ]broker/i },
+  { q: 'spyware (Pegasus OR Predator OR Paragon)', match: /spyware/i },
+  { q: '"electronic monitoring" surveillance', match: /electronic(ally)? monitor/i },
+  { q: '(Neighbors app OR Citizen app) surveillance', match: /(Neighbors|Citizen) app\b/ },
+  { q: 'police (smart home OR IoT) data', match: /(smart[- ]home|\bIoT\b).*(police|privacy|security|warrant)|(police|privacy|security|warrant).*(smart[- ]home|\bIoT\b)/i },
+  { q: 'deepfake (detection OR threat)', match: /deepfake/i },
+  { q: 'AI regulation surveillance', match: /(\bAI\b|artificial intelligence).*(regulat|law|rules|bill|surveill)|(regulat|law|rules|bill|surveill).*(\bAI\b|artificial intelligence)/i },
+  { q: 'CCTV artificial intelligence', match: /CCTV/i },
+  { q: 'AI generated disinformation', match: /disinformation|misinformation/i },
+  { q: '"surveillance camera" network city', match: /surveillance (camera|system|network)/i },
+  { q: '"community surveillance" app', match: /surveillance app|(community|neighbou?rhood) surveillance/i },
+  { q: 'police database access records', match: /police.*(database|data|records)|(database|data|records).*police/i },
+  { q: '"warrant canary" OR "transparency report"', match: /warrant canary|transparency report/i },
+  { q: 'encryption backdoor government', match: /encrypt|backdoor/i },
+  { q: 'Section 702 surveillance', match: /Section 702/i },
+  { q: 'FISA court surveillance', match: /\bFISA\b|foreign intelligence surveillance/i }
 ];
 
 // Your own Cloudflare Worker first; allorigins is a public fallback that works
@@ -827,6 +830,27 @@ function unwrapRedirect(link) {
   return link;
 }
 
+// Bing News stamps its times "GMT" but they are really US Pacific, 7-8 hours
+// behind. Returns the milliseconds to add so ages, sorting and the 48-hour
+// limit are right.
+const PACIFIC_TIME = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles', hourCycle: 'h23',
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric'
+});
+function pacificOffset(ts) {
+  const p = Object.fromEntries(PACIFIC_TIME.formatToParts(ts).map(x => [x.type, +x.value]));
+  return ts - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+}
+function fixBingTimes(items) {
+  const fixed = items.map(item => {
+    const ts = parseDate(item.pubDate);
+    return ts ? { ...item, pubDate: new Date(ts + pacificOffset(ts)).toISOString() } : item;
+  });
+  // If the correction lands in the future, Bing has fixed its clock: leave it.
+  const limit = Date.now() + 10 * 60 * 1000;
+  return fixed.some(item => parseDate(item.pubDate) > limit) ? items : fixed;
+}
+
 function parseRSS(xml) {
   if (!xml || !(xml.includes('<item') || xml.includes('<entry') || xml.includes('<rss') || xml.includes('<feed'))) {
     return null;
@@ -846,12 +870,10 @@ function parseRSS(xml) {
       const pubDate = (item.querySelector('pubDate') ||
         item.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'date')[0] ||
         item.querySelector('published, updated'))?.textContent?.trim();
-      // Google News items link to news.google.com; <source url> names the real outlet.
-      const sourceEl = item.querySelector('source');
-      const sourceUrl = sourceEl?.getAttribute('url') || '';
-      if (title && link) items.push({ title, link, pubDate, sourceUrl });
+      const summary = item.querySelector('description')?.textContent || '';
+      if (title && link) items.push({ title, link, pubDate, summary });
     });
-    return items;
+    return xml.includes('bing.com/news/') ? fixBingTimes(items) : items;
   }
   const entries = doc.querySelectorAll('entry');
   entries.forEach(entry => {
@@ -1106,18 +1128,14 @@ async function loadWhatsHot(gen, signal) {
   const maxAge = 48 * 60 * 60 * 1000;
   const now = Date.now();
 
-  // Source 1: Google News RSS — random subset
-  const queryBatch = shuffle(HOT_QUERIES).slice(0, 8);
-
-  const googlePromises = queryBatch.map(async (q) => {
+  // Source 1: Bing News RSS, last 24 hours — random subset of topics
+  const bingPromises = shuffle(HOT_TOPICS).slice(0, 12).map(async ({ q, match }) => {
     try {
-      const url = `https://news.google.com/rss/search?q=when:24h+${encodeURIComponent(q)}&ceid=US:en&hl=en-US&gl=US`;
-      return (await fetchRSSFeed(url, signal)).slice(0, 5).map(item => ({
-        ...item,
-        source: 'google',
-        // item.link is a news.google.com redirect; label by the real outlet.
-        sourceLabel: shortDomain(item.sourceUrl || item.link)
-      }));
+      const url = `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&qft=${encodeURIComponent('interval="7"')}&format=RSS`;
+      return (await fetchRSSFeed(url, signal))
+        .filter(item => match.test(`${item.title} ${item.summary}`))
+        .slice(0, 5)
+        .map(item => ({ ...item, source: 'bing', sourceLabel: shortDomain(item.link) }));
     } catch { return []; }
   });
 
@@ -1129,15 +1147,14 @@ async function loadWhatsHot(gen, signal) {
     } catch { return []; }
   })();
 
-  const results = await Promise.allSettled([...googlePromises, hnPromise]);
+  const results = await Promise.allSettled([...bingPromises, hnPromise]);
   if (gen !== refreshGen) return false; // a newer refresh has replaced this column
 
   results.forEach(r => {
     if (r.status === 'fulfilled' && Array.isArray(r.value)) {
       r.value.forEach(item => {
         if (!item.link || !item.title) return;
-        // Google News links all point at news.google.com, so check the outlet.
-        if (isExcludedDomain(item.sourceUrl || item.link)) return;
+        if (isExcludedDomain(item.link)) return;
 
         // Filter out old content (> 48 hours)
         const itemDate = parseDate(item.pubDate);
